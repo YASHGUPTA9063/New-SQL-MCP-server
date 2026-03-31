@@ -98,4 +98,5 @@ if __name__ == "__main__":
     print(f"Starting {SERVER_NAME} on port {SERVER_PORT}")
     print(f"  Transport: {args.transport}")
     print(f"  Auth: {auth_status}")
-    mcp.run(transport=args.transport)
+    # In newer versions of FastMCP, host and port should be passed to run()
+    mcp.run(transport=args.transport, host="0.0.0.0", port=SERVER_PORT)
