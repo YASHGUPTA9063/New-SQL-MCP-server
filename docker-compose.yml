@@ -1,0 +1,19 @@
+version: '3.8'
+
+services:
+  mcp-server:
+    build: .
+    ports:
+      - "5222:5222"
+    volumes:
+      # Map the SQLite database to the host to persist data across container restarts
+      - data_volume:/app/data
+    environment:
+      # Use the mapped volume for SQLite storage
+      - DB_PATH=/app/data/database.sqlite
+      # Pass any required environment variables
+      # - NORTH_SERVER_SECRET=mysecret
+      # - DEBUG=true
+
+volumes:
+  data_volume:

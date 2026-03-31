@@ -169,6 +169,15 @@ class NorthAuthenticationMiddleware(AuthenticationMiddleware):
 
         path = scope.get("path", "")
 
+        if scope.get("method") == "OPTIONS":
+            self.logger.debug(
+                "Path %s is an OPTIONS request, bypassing authentication for CORS preflight",
+                path,
+            )
+            scope["user"] = None
+            scope["auth"] = AuthCredentials()
+            return await self.app(scope, receive, send)
+
         if not self._should_authenticate(path):
             self.logger.debug(
                 "Path %s is a custom route (likely operational endpoint like health check), "
@@ -197,6 +206,10 @@ class NorthAuthBackend(AuthenticationBackend):
     Authentication backend that validates tokens from either:
     1. New X-North headers (preferred): X-North-ID-Token, X-North-Connector-Tokens, X-North-Server-Secret
     2. Legacy Authorization Bearer header (backwards compatibility)
+
+    North sends ``X-North-Server-Secret`` on MCP requests even when no MCP secret is configured
+    on the platform; in that case the value is an empty string. That still selects X-North
+    authentication (not legacy Bearer). Whitespace-only values are treated as absent for routing.
     """
 
     _server_secret: str | None
@@ -220,15 +233,21 @@ class NorthAuthBackend(AuthenticationBackend):
         self.logger.debug("NorthAuthBackend initialized")
 
     def _has_x_north_headers(self, conn: HTTPConnection) -> bool:
-        """Check if any X-North headers are present."""
-        return any(
+        """Check if the request should use X-North header authentication."""
+        if any(
             header in conn.headers and conn.headers[header].strip() != ""
-            for header in [
+            for header in (
                 "X-North-ID-Token",
                 "X-North-Connector-Tokens",
-                "X-North-Server-Secret",
-            ]
-        )
+            )
+        ):
+            return True
+
+        server_secret = conn.headers.get("X-North-Server-Secret")
+        if server_secret is None:
+            return False
+        # North uses an empty string when no MCP secret is set; whitespace-only is not a signal.
+        return server_secret == "" or server_secret.strip() != ""
 
     def _parse_connector_tokens(self, header_value: str) -> dict[str, str]:
         """Parse Base64 URL-safe encoded JSON connector tokens."""
@@ -354,13 +373,24 @@ class NorthAuthBackend(AuthenticationBackend):
         # Extract headers
         # Auth Headers
         user_id_token = conn.headers.get("X-North-ID-Token")
+        if user_id_token is not None:
+            user_id_token = user_id_token.strip() or None
+
         server_secret = conn.headers.get("X-North-Server-Secret")
+        if server_secret is not None:
+            server_secret = server_secret.strip() or None
 
         if not user_id_token and not server_secret:
+            if self._server_secret:
+                self.logger.debug(
+                    "Empty or missing X-North-Server-Secret while server requires "
+                    "NORTH_SERVER_SECRET"
+                )
+                raise AuthenticationError("access denied")
             self.logger.debug(
-                "No X-North-ID-Token or X-North-Server-Secret header present"
+                "North request with no user token and no MCP server secret "
+                "(neither platform nor server configured one)"
             )
-            raise AuthenticationError("no authentication headers present")
 
         self._validate_server_secret(server_secret)
         token_email = self._process_user_id_token(user_id_token)
@@ -418,7 +448,10 @@ class NorthAuthBackend(AuthenticationBackend):
             "Authorization header present (length: %d)", len(auth_header)
         )
 
-        auth_header = auth_header.replace("Bearer ", "", 1)
+        if auth_header.lower().startswith("bearer "):
+            auth_header = auth_header[7:].strip()
+        else:
+            auth_header = auth_header.replace("Bearer ", "", 1)
 
         try:
             decoded_auth_header = base64.b64decode(auth_header).decode()
