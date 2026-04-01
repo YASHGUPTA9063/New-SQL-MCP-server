@@ -17,9 +17,18 @@ def execute_query(query: str):
     cursor = conn.cursor()
     try:
         # If there are multiple statements, we can use executescript
-        # but executescript does not return rows. 
-        # So we split by semicolon and execute them one by one.
-        statements = [s.strip() for s in query.split(';') if s.strip()]
+        # but executescript does not return rows.
+        # So we split by complete SQL statements, to avoid splitting
+        # on semicolons inside string literals.
+        statements = []
+        stmt = ""
+        for char in query:
+            stmt += char
+            if sqlite3.complete_statement(stmt):
+                statements.append(stmt.strip())
+                stmt = ""
+        if stmt.strip():
+            statements.append(stmt.strip())
         
         results = None
         for stmt in statements:
